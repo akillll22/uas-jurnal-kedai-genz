@@ -1,0 +1,17 @@
+============================= test session starts =============================
+platform win32 -- Python 3.13.14, pytest-9.1.1, pluggy-1.7.0 -- C:\Users\Lenovo\AppData\Local\Programs\Python\Python313\python.exe
+cachedir: .pytest_cache
+rootdir: c:\Users\Lenovo\Documents\Mobile Programing\Blueprint
+plugins: anyio-4.15.1
+collecting ... collected 8 items
+
+2_project_aplikasi/tests/test_app_e2e.py::test_public_qr_order_no_login_and_bundling_stock_restore PASSED [ 12%]
+2_project_aplikasi/tests/test_app_e2e.py::test_concurrent_afternoon_rush_prevents_negative_stock PASSED [ 25%]
+2_project_aplikasi/tests/test_app_e2e.py::test_rbac_pos_analytics_promos_and_reports PASSED [ 37%]
+2_project_aplikasi/tests/test_ml_engine.py::test_health_endpoint PASSED  [ 50%]
+2_project_aplikasi/tests/test_ml_engine.py::test_cluster_valid_7_items_and_bundling_safety PASSED [ 62%]
+2_project_aplikasi/tests/test_ml_engine.py::test_cluster_empty_dataset_graceful_handling PASSED [ 75%]
+2_project_aplikasi/tests/test_ml_engine.py::test_cluster_fewer_items_than_k PASSED [ 87%]
+2_project_aplikasi/tests/test_ml_engine.py::test_cluster_pydantic_422_validation PASSED [100%]
+
+============================== 8 passed in 1.69s ==============================
