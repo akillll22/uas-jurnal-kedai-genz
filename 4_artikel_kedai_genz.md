@@ -159,6 +159,95 @@ Secara keseluruhan, skema basis data `kedai_genz.db` terdiri atas 11 tabel relas
 | 10 | `kmeans_runs` | `id` (`INTEGER PK`), `run_date` (`TEXT`), `period_start` (`TEXT`), `period_end` (`TEXT`), `k_value` (`INTEGER`), `granularity_level` (`TEXT`), `silhouette_score` (`REAL`), `davies_bouldin_index` (`REAL`), `inertia_sse` (`REAL`), `elbow_curve_json` (`TEXT`), `centroids_json` (`TEXT`) | Menyimpan log sesi eksekusi klasterisasi, rentang tanggal analisis, tingkat granularitas (`menu` atau `variant`), nilai metrik validasi, kurva *Elbow*, dan riwayat *centroid* |
 | 11 | `kmeans_results` | `id` (`INTEGER PK`), `run_id` (`INTEGER FK`), `menu_id` (`INTEGER FK`), `variant_id` (`INTEGER FK`), `item_label` (`TEXT`), `total_qty_sold` (`INTEGER`), `trx_frequency` (`INTEGER`), `margin_ratio` (`REAL`), `cluster_index` (`INTEGER`), `cluster_label` (`TEXT`), `promo_recommendation` (`TEXT`) | Menyimpan nilai ketiga variabel performa, indeks dan label klaster hasil pemetaan tiap objek, serta teks rekomendasi promosi pada setiap sesi eksekusi |
 
+### C. Pemodelan Algoritma K-Means Clustering dan Evaluasi Klaster
+
+Pemodelan klasterisasi pada modul `app/services.py` dan `app/ml_engine.py` diawali dengan ekstraksi matriks fitur dari seluruh transaksi berstatus `completed` pada rentang tanggal analisis terpilih. Misalkan terdapat *N* objek aktif yang dianalisis, baik pada tingkat granularitas menu inti (*N* = 7) maupun tingkat varian menu (*N* = 19). Setiap objek ke-*i* ($i = 1, 2, \dots, N$) direpresentasikan oleh vektor tiga fitur numerik $X_i = (X_{i1}, X_{i2}, X_{i3})$ dengan definisi sebagai berikut:
+
+1. **Total kuantitas porsi terjual ($X_{i1}$):** akumulasi seluruh porsi `qty` objek ke-*i* yang terjual pada transaksi selesai selama periode pengamatan, yang mencerminkan kecepatan penyerapan bahan baku fisik di dapur.
+2. **Frekuensi kemunculan pada struk ($X_{i2}$):** jumlah struk pesanan unik (`order_id`) yang memuat objek ke-*i*, guna membedakan menu yang dibeli secara merata oleh banyak pelanggan dari menu yang hanya dipesan dalam jumlah besar pada sedikit transaksi.
+3. **Rasio margin keuntungan bersih berbasis HPP ($X_{i3}$):** persentase laba kotor per porsi terhadap harga jual yang dihitung melalui $X_{i3} = ((P_i - H_i) / P_i) \times 100\%$ untuk $P_i > 0$ (dan bernilai $0$ apabila $P_i \le 0$), dengan $P_i$ menyatakan harga jual per porsi objek ke-*i* (termasuk tambahan harga varian `extra_price` pada mode granularitas varian) dan $H_i$ menyatakan nilai HPP per porsi objek ke-*i*. Penyertaan fitur $X_{i3}$ menutup keterbatasan penelitian terdahulu yang hanya mengandalkan kuantitas penjualan atau harga jual tanpa memperhitungkan beban biaya produksi [1][4].
+
+Mengingat fitur $X_{i1}$ dan $X_{i2}$ memiliki satuan porsi serta cacah transaksi yang pada jendela waktu 30 hari dapat mencapai ratusan unit, sedangkan $X_{i3}$ berada pada skala persentase, perhitungan jarak secara langsung berisiko didominasi oleh variabel berangka besar [7]. Oleh sebab itu, setiap kolom fitur ke-*m* ($m \in \{1, 2, 3\}$) ditransformasikan ke rentang $[0, 1]$ menggunakan normalisasi *Min-Max* sebagaimana dinyatakan pada (1):
+
+$$
+\hat{X}_{im} = \begin{cases} \dfrac{X_{im} - \min_{r}(X_{rm})}{\max_{r}(X_{rm}) - \min_{r}(X_{rm})}, & \text{jika } \max_{r}(X_{rm}) > \min_{r}(X_{rm}) \\[8pt] 0, & \text{jika } \max_{r}(X_{rm}) = \min_{r}(X_{rm}) \end{cases} \tag{1}
+$$
+
+dengan $\hat{X}_{im}$ merupakan nilai fitur ke-*m* objek ke-*i* setelah dinormalisasi, $X_{im}$ adalah nilai fitur asli sebelum penskalaan, serta $\min_{r}(X_{rm})$ dan $\max_{r}(X_{rm})$ masing-masing menyatakan nilai minimum dan maksimum fitur ke-*m* di seluruh $r = 1, 2, \dots, N$ objek. Persamaan (1) juga memuat penanganan kolom berkeragaman nol agar sistem tidak mengalami kegagalan pembagian dengan nol ketika seluruh objek memiliki nilai fitur yang seragam. Sebelum iterasi pengelompokan dijalankan, sistem memeriksa apakah dataset kosong, apakah $N < k$, atau apakah cacah baris unik $N_{\text{unik}}$ pada matriks $\hat{X}$ kurang dari *k*; apabila salah satu kondisi batas tersebut terpenuhi, layanan mengembalikan status `insufficient_data` secara aman [11].
+
+Tahap pengelompokan *K-Means Clustering* dijalankan untuk jumlah klaster *k* = 3 menggunakan strategi *multi-start* sebanyak $n_{\text{init}} = 10$ percobaan dengan pembangkit bilangan acak deterministik (`seed = 42`) dan batas iterasi maksimum $T_{\max} = 100$. Strategi ini dirancang untuk mengatasi kelemahan inisialisasi pusat klaster acak tunggal yang membuat hasil partisi mudah berubah [4]. Pada percobaan pertama, sistem menerapkan inisialisasi sebaran terjauh bergaya *K-Means++* secara deterministik: pusat klaster pertama dipilih dari objek dengan jumlah nilai fitur ternormalisasi tertinggi ($\arg\max_{i} \sum_{m=1}^{3} \hat{X}_{im}$), kemudian setiap pusat klaster berikutnya dipilih dari objek yang memiliki jarak kuadrat terdekat paling besar terhadap pusat klaster yang telah terpilih. Adapun sembilan percobaan berikutnya memilih *k* objek berbeda secara acak tanpa pengembalian.
+
+Pada setiap iterasi ke-*t*, jarak kemiripan antara vektor objek ternormalisasi $\hat{X}_i$ dan titik pusat klaster (*centroid*) ke-*j* yaitu $c_j = (c_{j1}, c_{j2}, c_{j3})$ untuk $j \in \{0, 1, \dots, k-1\}$ dihitung menggunakan jarak *Euclidean* melalui (2):
+
+$$
+d(\hat{X}_i, c_j) = \sqrt{\sum_{m=1}^{3} (\hat{X}_{im} - c_{jm})^2} \tag{2}
+$$
+
+dengan $d(\hat{X}_i, c_j)$ menyatakan jarak *Euclidean* pada ruang fitur berdimensi tiga, dan setiap objek $\hat{X}_i$ dialokasikan ke himpunan klaster $C_j$ yang menghasilkan nilai jarak paling kecil. Kualitas kekompakan partisi pada setiap percobaan diukur menggunakan fungsi objektif *Within-Cluster Sum of Squares* (WCSS) atau *inertia* sebagaimana dirumuskan pada (3):
+
+$$
+\text{WCSS}(k) = \sum_{j=0}^{k-1} \sum_{\hat{X}_i \in C_j} \sum_{m=1}^{3} (\hat{X}_{im} - c_{jm})^2 \tag{3}
+$$
+
+dengan $\text{WCSS}(k)$ menyatakan jumlah kuadrat jarak seluruh anggota terhadap *centroid* klasternya masing-masing pada jumlah klaster *k*. Setelah seluruh objek teralokasi pada iterasi ke-*t*, koordinat setiap *centroid* diperbarui menjadi rata-rata nilai fitur seluruh anggotanya berdasarkan (4):
+
+$$
+c_{jm}^{(t)} = \frac{1}{|C_j^{(t)}|} \sum_{\hat{X}_i \in C_j^{(t)}} \hat{X}_{im} \tag{4}
+$$
+
+dengan $c_{jm}^{(t)}$ menyatakan koordinat *centroid* klaster ke-*j* pada fitur ke-*m* di iterasi ke-*t* dan $|C_j^{(t)}|$ menyatakan banyaknya anggota di dalam klaster $C_j^{(t)}$. Apabila pada suatu iterasi terbentuk klaster kosong ($|C_j^{(t)}| = 0$), *centroid* klaster tersebut dialihkan ke titik data yang memiliki jarak minimum terjauh terhadap seluruh *centroid* aktif. Proses pembaruan menggunakan (2) dan (4) diulang hingga norma *Euclidean* pergeseran posisi *centroid* memenuhi $\|c^{(t)} - c^{(t-1)}\|_2 < 10^{-6}$ atau mencapai batas $T_{\max} = 100$, sembari merekam jejak koordinat *centroid* di setiap iterasi. Dari kesepuluh percobaan *multi-start*, partisi yang menghasilkan nilai minimum pada (3) ditetapkan sebagai hasil klasterisasi terpilih.
+
+Karena nomor indeks klaster keluaran K-Means bersifat bebas urutan, sistem melakukan pemeringkatan klaster berdasarkan skor performa komposit rata-rata $\bar{P}_j = \frac{1}{|C_j|} \sum_{\hat{X}_i \in C_j} (\hat{X}_{i1} + \hat{X}_{i2} + 0{,}35\hat{X}_{i3})$. Formulasi bobot ini menempatkan volume penjualan dan frekuensi transaksi sebagai penentu utama perputaran stok, disertai bobot tambahan sebesar 0,35 bagi kontribusi margin HPP. Ketiga klaster diurutkan menurun berdasarkan $\bar{P}_j$ lalu dipetakan secara konsisten menjadi **Klaster 0 (*Best Seller*)** untuk peringkat tertinggi, **Klaster 1 (*Pendamping Stabil*)** untuk peringkat menengah, dan **Klaster 2 (*Slow-Moving*)** untuk peringkat terendah.
+
+Untuk menjamin keabsahan hasil pengelompokan pada ukuran menu UMKM yang ringkas, sistem mengevaluasi hasil klasterisasi menggunakan tiga metrik validasi sekaligus. Metrik pertama adalah *Elbow Method* [5][6], yang dijalankan dengan menghitung kurva penurunan nilai WCSS pada (3) untuk kandidat jumlah klaster $k \in \{2, \dots, \min(5, N_{\text{unik}})\}$ (menggunakan $n_{\text{init}} = 6$) guna mengamati titik tekuk (*elbow*) laju penurunan galat kuadrat di sekitar *k* = 3. Metrik kedua adalah *Silhouette Score* ($S_{\text{sil}}$) [5][6], yang mengukur keseimbangan antara kerapatan internal klaster dan keterpisahan antarklaster melalui (5):
+
+$$
+S_{\text{sil}} = \frac{1}{N} \sum_{i=1}^{N} s_i, \quad \text{dengan } s_i = \begin{cases} \dfrac{b_i - a_i}{\max(a_i, b_i)}, & \text{jika } |C_{l(i)}| > 1 \text{ dan } \max(a_i, b_i) > 0 \\[8pt] 0, & \text{lainnya} \end{cases} \tag{5}
+$$
+
+dengan $s_i$ adalah koefisien *silhouette* objek ke-*i* yang berada di klaster $C_{l(i)}$, $a_i = \frac{1}{|C_{l(i)}| - 1} \sum_{\hat{X}_r \in C_{l(i)}, r \ne i} d(\hat{X}_i, \hat{X}_r)$ menyatakan rata-rata jarak objek ke-*i* terhadap seluruh anggota lain di dalam klasternya sendiri, dan $b_i = \min_{q \ne l(i)} \frac{1}{|C_q|} \sum_{\hat{X}_r \in C_q} d(\hat{X}_i, \hat{X}_r)$ menyatakan rata-rata jarak terkecil dari objek ke-*i* ke seluruh anggota klaster tetangga terdekat $C_q$. Nilai pada (5) berada pada rentang $-1$ sampai dengan $+1$; semakin mendekati $+1$, semakin tajam pemisahan klaster yang terbentuk, dan hasilnya dapat dibandingkan terhadap rujukan F&B terdahulu seperti nilai 0,425 pada *k* = 3 [5].
+
+Metrik ketiga adalah *Davies-Bouldin Index* (DBI) [1][2][7], yang mengukur rata-rata rasio kemiripan maksimum antara sebaran internal dua klaster terhadap jarak pisah kedua *centroid*-nya sebagaimana dinyatakan pada (6):
+
+$$
+\text{DBI} = \frac{1}{k} \sum_{u=0}^{k-1} \max_{v \ne u} \left( \frac{S_u + S_v}{M_{uv}} \right) \tag{6}
+$$
+
+dengan $S_u = \frac{1}{|C_u|} \sum_{\hat{X}_i \in C_u} \|\hat{X}_i - c_u\|_2$ menyatakan rata-rata jarak sebaran anggota klaster ke-*u* terhadap *centroid* $c_u$, dan $M_{uv} = \|c_u - c_v\|_2$ menyatakan jarak *Euclidean* antara *centroid* klaster ke-*u* dan *centroid* klaster ke-*v* (rasio ditetapkan bernilai $0$ apabila $M_{uv} \le 10^{-12}$). Berbeda dengan (5), nilai pada (6) yang semakin kecil mendekati nol menandakan kualitas pengelompokan yang semakin baik, serta digunakan sebagai pembanding langsung terhadap tolok ukur DBI pada studi pengelompokan menu kafe sebesar 0,457 [1] dan studi ritel UMKM sebesar 0,717 [7].
+
+### D. Algoritma Otomasi Cross-Cluster Bundling
+
+Hasil pemetaan klaster selanjutnya diteruskan ke fungsi `generate_smart_bundling()` pada `app/ml_engine.py` untuk mengotomasi penyusunan rekomendasi paket promosi lintas klaster. Berbeda dari studi ritel terdahulu yang menghapus kategori minuman dari pemodelan *bundling* [7], algoritma pada penelitian ini mengikutsertakan seluruh item aktif dari kategori jajanan maupun minuman sehingga sistem dapat membentuk kombinasi jajanan-jajanan, jajanan-minuman, maupun minuman-jajanan sesuai profil klaster aktual. Mengacu pada bukti empiris bahwa penggabungan produk dari klaster peminatan yang sama tidak efektif mempercepat rotasi stok barang lambat laku [2][7], generator hanya memasangkan kandidat jangkar *A* dari **Klaster 0 (*Best Seller*)** dengan kandidat sasaran *B* dari **Klaster 2 (*Slow-Moving*)**.
+
+Apabila klasterisasi dijalankan pada tingkat granularitas varian (`variant`), beberapa varian dari satu menu induk (`menu_id`) yang sama dapat muncul secara bersamaan di dalam Klaster 0 atau Klaster 2. Untuk mencegah duplikasi menu yang sama pada daftar rekomendasi, algoritma terlebih dahulu melakukan deduplikasi berbasis `menu_id`: pada kelompok *Best Seller*, sistem memilih perwakilan varian dengan kuantitas penjualan tertinggi agar daya tarik paket maksimal, sedangkan pada kelompok *Slow-Moving*, sistem memilih perwakilan varian dengan kuantitas penjualan terendah agar stok varian yang paling lambat terserap mendapat prioritas dorongan promosi. Pasangan kandidat $(A, B)$ yang berasal dari `menu_id` yang sama juga dilewati secara otomatis. Alur lengkap pembentukan dan pemeringkatan paket disajikan pada Gambar 2.
+
+```mermaid
+flowchart TD
+    A["Masukan: Daftar Item Hasil Klasterisasi K-Means dan Matriks Co-Occurrence Struk Selesai"] --> B["Saring Anggota Klaster 0 Best Seller dan Klaster 2 Slow-Moving Mencakup Jajanan dan Minuman"]
+    B --> C["Deduplikasi per menu_id: Pilih Penjualan Tertinggi di Klaster 0 dan Terendah di Klaster 2"]
+    C --> D["Bentuk Pasangan Lintas Klaster A dari Klaster 0 dan B dari Klaster 2 dengan menu_id Berbeda"]
+    D --> E{"Apakah Harga Normal Gabungan Melebihi Total HPP Gabungan?"}
+    E -- "Tidak" --> F["Abaikan Pasangan Agar Tidak Merugi"]
+    E -- "Ya" --> G["Hitung Harga Diskon Target 15 Persen Dibulatkan ke Rp500 dan Terapkan Batas Aman HPP"]
+    G --> H{"Apakah Estimasi Laba Paket Tetap Lebih Besar dari Nol?"}
+    H -- "Tidak" --> F
+    H -- "Ya" --> I["Hitung Frekuensi Pembelian Bersama Co-Occurrence dan Simpan Kandidat Paket"]
+    I --> J["Urutkan Kandidat Menurun Berdasarkan Co-Occurrence Lalu Estimasi Laba Bersih"]
+    J --> K["Keluaran: Maksimal 5 Rekomendasi Smart Bundling Siap Diterbitkan 1-Klik ke Etalase"]
+```
+
+**Gambar 2. Diagram Alir Logika Otomasi Cross-Cluster Bundling**
+
+Sebagaimana ditunjukkan pada Gambar 2, setiap pasangan lintas klaster $(A, B)$ yang memiliki harga jual normal gabungan $P_{\text{norm}} = P_A + P_B$ lebih besar daripada akumulasi biaya produksi $H_{\text{tot}} = H_A + H_B$ diproses ke tahap penentuan harga paket. Algoritma menargetkan potongan harga sekitar 15% yang dibulatkan ke pecahan Rp500 terdekat agar praktis bagi transaksi uang tunai di kasir, tetapi sekaligus memasang pagar batas bawah keamanan margin agar diskon tidak pernah menggerus modal bahan baku [8]. Aturan perhitungan harga jual paket yang disarankan ($P_{\text{paket}}$) dan estimasi laba bersih per paket ($\pi_{\text{paket}}$) dirumuskan pada (7):
+
+$$
+P_{\text{paket}} = \begin{cases} \max(P_{\text{diskon}}, P_{\text{min}}), & \text{jika } \max(P_{\text{diskon}}, P_{\text{min}}) < P_{\text{norm}} \\[8pt] \max(H_{\text{tot}} + 100,\; P_{\text{norm}} - 500), & \text{jika } \max(P_{\text{diskon}}, P_{\text{min}}) \ge P_{\text{norm}} \end{cases}, \quad \text{dengan } \pi_{\text{paket}} = P_{\text{paket}} - H_{\text{tot}} > 0 \tag{7}
+$$
+
+dengan $P_{\text{diskon}} = 500 \times \text{round}(0{,}85 \cdot P_{\text{norm}} / 500)$ adalah harga sasaran setelah potongan 15% yang dibulatkan ke kelipatan Rp500 terdekat, serta $P_{\text{min}} = H_{\text{tot}} + \Delta_{\text{aman}}$ adalah batas harga minimum aman di atas akumulasi HPP dengan selisih pengaman $\Delta_{\text{aman}} = 500$ rupiah apabila $P_{\text{norm}} \ge H_{\text{tot}} + 1.000$ atau $\Delta_{\text{aman}} = 100$ rupiah apabila ruang margin normal lebih sempit dari Rp1.000. Cabang kedua pada (7) menjamin bahwa apabila pembulatan membuat harga usulan menyamai atau melampaui $P_{\text{norm}}$, harga paket tetap diturunkan sebesar Rp500 dari harga normal sepanjang masih berada minimal Rp100 di atas $H_{\text{tot}}$; apabila syarat $\pi_{\text{paket}} > 0$ tetap tidak terpenuhi, pasangan tersebut dibuang dari daftar rekomendasi.
+
+Sebagai penyempurnaan atas penggabungan heuristik semata, setiap kandidat paket yang lolos syarat keamanan margin pada (7) diberi bobot frekuensi kemunculan bersama (*co-occurrence*) $F_{AB}$, yakni banyaknya struk transaksi selesai yang memuat `menu_id` item *A* dan `menu_id` item *B* secara bersamaan pada tabel `order_items`. Seluruh kandidat kemudian diurutkan secara menurun berdasarkan kunci ganda $(F_{AB}, \pi_{\text{paket}})$ dan dibatasi paling banyak lima rekomendasi teratas (`max_recommendations = 5`). Dengan mekanisme ini, pasangan lintas klaster yang secara alami sering dibeli bersama oleh pelanggan memperoleh prioritas utama, sedangkan pada kondisi awal operasional (*cold-start*) ketika nilai $F_{AB}$ masih bernilai nol, sistem secara otomatis mengurutkan rekomendasi berdasarkan estimasi keuntungan bersih $\pi_{\text{paket}}$ tertinggi.
+
 
 ---
 
