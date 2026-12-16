@@ -1,11 +1,11 @@
 # Implementasi Algoritma K-Means Clustering Berbasis Performa Penjualan dan Margin Keuntungan untuk Otomasi Strategi Cross-Cluster Bundling pada Kedai Gen Z
 
-Mutawakkil R<sup>1)</sup><br>
+**Mutawakkil R**<sup>1)</sup><br>
 NPM: 2023020100028
 
 <sup>1)</sup> Program Studi Teknik Informatika, Fakultas Teknik, Universitas Islam Madura<br>
 <sup>1)</sup> Pamekasan, Jawa Timur, Indonesia<br>
-e-mail: [alamat e-mail penulis]<sup>1)</sup>
+e-mail: [mutawakkielr@gmail.com](mailto:mutawakkielr@gmail.com)<sup>1)</sup>
 
 ---
 
